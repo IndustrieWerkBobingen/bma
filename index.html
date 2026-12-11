@@ -579,16 +579,26 @@ async function senden(liste,an){
     if(!D.einst.url){toast('Bitte zuerst in den Einstellungen die Apps-Script-Adresse eintragen.');return}
     if(!navigator.onLine){toast('Keine Verbindung. Senden geht nur online.');return}
     toast('Wird gesendet …');
-    {
-      const dateien=[];for(const ls of liste)dateien.push({name:dateiname(ls),base64:await blobB64(pdfErzeugen(ls))});
-      const r=await fetch(D.einst.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},
-        body:JSON.stringify({key:D.einst.key,an,betreff:`Lieferscheine BMA: ${nrs}`,text:`Hallo,\n\nanbei ${liste.length} Lieferschein(e) aus dem Brandmeldebereich:\n${liste.map(l=>`${l.nr} vom ${deDatum(l.datum)}, ${(D.einst.kunden[l.kunde]||{}).kurz||''}, ${l.leistung}`).join('\n')}\n\nGesendet von ${auth.currentUser?.email||''} über die Lieferschein-App.`,dateien})});
-      const j=await r.json();if(!j.ok)throw new Error(j.fehler||'Versand abgelehnt');
+    const auftrag=uid();let unbestaetigt=false;
+    const dateien=[];for(const ls of liste)dateien.push({name:dateiname(ls),base64:await blobB64(pdfErzeugen(ls))});
+    const body=JSON.stringify({id:auftrag,key:D.einst.key,an,betreff:`Lieferscheine BMA: ${nrs}`,text:`Hallo,\n\nanbei ${liste.length} Lieferschein(e) aus dem Brandmeldebereich:\n${liste.map(l=>`${l.nr} vom ${deDatum(l.datum)}, ${(D.einst.kunden[l.kunde]||{}).kurz||''}, ${l.leistung}`).join('\n')}\n\nGesendet von ${auth.currentUser?.email||''} über die Lieferschein-App.`,dateien});
+    const opt={method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body};
+    const warte=ms=>new Promise(r=>setTimeout(r,ms));
+    // Nachfragen beim Script, ob der Auftrag angekommen ist (GET funktioniert auch dort, wo die POST-Antwort blockiert wird)
+    const status=async(runden)=>{for(let i=0;i<runden;i++){await warte(1500);try{const r=await fetch(D.einst.url+(D.einst.url.includes('?')?'&':'?')+'status='+encodeURIComponent(auftrag));const s=await r.json();if(s.status&&s.status!=='unbekannt')return s}catch(e){}}return null};
+    let j=null;
+    try{const r=await fetch(D.einst.url,opt);j=await r.json()}
+    catch(e){
+      toast('Wird bestätigt …');
+      j=await status(4);                       // kam der erste Versuch doch an?
+      if(!j){try{await fetch(D.einst.url,{...opt,mode:'no-cors'})}catch(e2){}j=await status(6)}
+      if(!j){j={ok:true};unbestaetigt=true}    // abgeschickt, aber keine Bestätigung lesbar
     }
+    if(!j.ok)throw new Error(j.fehler||'Versand abgelehnt');
     const zeit=new Date().toISOString();
-    for(const ls of liste){ls.status='versendet';(ls.versand=ls.versand||[]).push({zeit,an})}
-    speichern();toast(`${liste.length} Lieferschein(e) als eine Mail an ${an.join(', ')} gesendet`);rendern();
-  }catch(e){toast('Versand fehlgeschlagen: '+e.message)}
+    for(const ls of liste){ls.status='versendet';(ls.versand=ls.versand||[]).push(unbestaetigt?{zeit,an,unbestaetigt:true}:{zeit,an})}
+    speichern();toast(unbestaetigt?`Abgeschickt an ${an.join(', ')}, aber ohne Bestätigung vom Script. Bitte Postfach prüfen.`:`${liste.length} Lieferschein(e) als eine Mail an ${an.join(', ')} gesendet`);rendern();
+  }catch(e){console.error(e);toast('Versand fehlgeschlagen: '+e.message)}
 }
 
 /* ================= Navigation ================= */
@@ -644,7 +654,7 @@ function lsDetail(id){
      <div id="dMailBox" hidden class="karte"><h2>Empfänger</h2>${D.einst.empfaenger.map((e,i)=>`<label class="mailzeile"><span>${esc(e.mail)}</span><span class="schalter"><input type="checkbox" data-em="${i}" ${e.aktiv?'checked':''}><i></i></span></label>`).join('')}
        <button class="btn voll" id="dMailLos" style="margin-top:10px">Jetzt senden</button></div>
      ${istAdmin()?'<button class="btn rot voll" id="dAdminWeg" style="margin-bottom:10px">Lieferschein löschen (Admin)</button>':''}
-     <p class="sub">${ls.versand?.length?'Versendet: '+ls.versand.map(v=>new Date(v.zeit).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})+' an '+esc(v.an.join(', '))).join('<br>'):'Noch nicht versendet.'}</p>`}
+     <p class="sub">${ls.versand?.length?'Versendet: '+ls.versand.map(v=>new Date(v.zeit).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})+' an '+esc(v.an.join(', '))+(v.unbestaetigt?' (ohne Bestätigung)':'')).join('<br>'):'Noch nicht versendet.'}</p>`}
    <div class="vorschau" id="dVorschau"></div>`);
   zeichneSeiten(ls,$('#dVorschau'));
   const b=$('#blatt');
